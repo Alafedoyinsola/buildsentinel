@@ -14,9 +14,11 @@ export class GitHubAuthError extends Error {
 
 /**
  * Retrieves an in-memory GitHub token from the existing authenticated `gh` CLI session.
+ * Falls back to the optional server-side-only `GITHUB_READONLY_TOKEN` environment variable
+ * when running on a cloud host where `gh` CLI is not installed.
  * Never spawns a shell, never logs or exposes the token value, and keeps credentials in memory only.
  */
-export async function getGhCliToken(): Promise<string> {
+export async function getGhCliToken(env: NodeJS.ProcessEnv = process.env): Promise<string> {
   try {
     const { stdout } = await execFileAsync('gh', ['auth', 'token'], {
       timeout: 5000,
@@ -24,18 +26,21 @@ export async function getGhCliToken(): Promise<string> {
       maxBuffer: 16 * 1024,
     });
     const token = stdout.trim();
-    if (!token) {
-      throw new GitHubAuthError('GitHub CLI returned an empty token. Run `gh auth login`.');
+    if (token) {
+      return token;
     }
-    return token;
-  } catch (err) {
-    if (err instanceof GitHubAuthError) {
-      throw err;
-    }
-    throw new GitHubAuthError(
-      'Unable to obtain GitHub credentials from authenticated `gh` CLI session.',
-    );
+  } catch {
+    // Fall through to optional server-side read-only token fallback if configured.
   }
+
+  const envToken = env['GITHUB_READONLY_TOKEN']?.trim();
+  if (envToken) {
+    return envToken;
+  }
+
+  throw new GitHubAuthError(
+    'Unable to obtain GitHub credentials from authenticated `gh` CLI session or optional server-side GITHUB_READONLY_TOKEN.',
+  );
 }
 
 export interface GhCliConnectionStatus {
@@ -46,10 +51,12 @@ export interface GhCliConnectionStatus {
 }
 
 /**
- * Checks whether the GitHub CLI is installed and authenticated without ever
- * requesting or exposing token values.
+ * Checks whether the GitHub CLI (or optional server-side read-only token) is
+ * authenticated without ever requesting or exposing token values.
  */
-export async function getGhCliStatus(): Promise<GhCliConnectionStatus> {
+export async function getGhCliStatus(
+  env: NodeJS.ProcessEnv = process.env,
+): Promise<GhCliConnectionStatus> {
   try {
     const { stdout, stderr } = await execFileAsync('gh', ['auth', 'status'], {
       timeout: 5000,
@@ -58,20 +65,31 @@ export async function getGhCliStatus(): Promise<GhCliConnectionStatus> {
     });
     const combined = `${stdout}\n${stderr}`;
     const accountMatch = /Logged in to github\.com account\s+([A-Za-z0-9_-]+)/i.exec(combined);
-    return {
-      cliInstalled: true,
-      authenticated: Boolean(accountMatch) || /Logged in to github\.com/i.test(combined),
-      account: accountMatch?.[1] ?? null,
-      mode: 'read-only',
-    };
+    if (accountMatch || /Logged in to github\.com/i.test(combined)) {
+      return {
+        cliInstalled: true,
+        authenticated: true,
+        account: accountMatch?.[1] ?? null,
+        mode: 'read-only',
+      };
+    }
   } catch (err) {
     const isMissingBinary =
       err instanceof Error && 'code' in err && (err as NodeJS.ErrnoException).code === 'ENOENT';
+    const hasEnvToken = Boolean(env['GITHUB_READONLY_TOKEN']?.trim());
     return {
       cliInstalled: !isMissingBinary,
-      authenticated: false,
-      account: null,
+      authenticated: hasEnvToken,
+      account: hasEnvToken ? 'read-only-pat (server env)' : null,
       mode: 'read-only',
     };
   }
+
+  const hasEnvToken = Boolean(env['GITHUB_READONLY_TOKEN']?.trim());
+  return {
+    cliInstalled: true,
+    authenticated: hasEnvToken,
+    account: hasEnvToken ? 'read-only-pat (server env)' : null,
+    mode: 'read-only',
+  };
 }

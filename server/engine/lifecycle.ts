@@ -367,10 +367,12 @@ export class InvestigationLifecycle {
           },
         });
 
-        const auditVerification = this.security.audit.verify();
-        const totalRecordsForInvestigation = this.security.audit
-          .readAll()
-          .filter((r) => r.investigationId === investigationId).length;
+        await this.security.audit.flush();
+        const auditVerification = await this.security.audit.verifyAsync();
+        const allAuditRecords = await this.security.audit.readAllAsync();
+        const totalRecordsForInvestigation = allAuditRecords.filter(
+          (r) => r.investigationId === investigationId,
+        ).length;
 
         const report: InvestigationReport = InvestigationReportSchema.parse({
           investigationId,
@@ -424,6 +426,7 @@ export class InvestigationLifecycle {
 
         // Stage human-approval proposals (read-only dry-run only; never executes GitHub writes).
         this.security.approvalGate.stageProposalsForReport(report);
+        await this.security.audit.flush();
 
         this.emitProgress(
           investigationId,

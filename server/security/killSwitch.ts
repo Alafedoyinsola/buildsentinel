@@ -1,5 +1,5 @@
 import type { KillSwitchSnapshot } from '../../shared/security.js';
-import type { AuditTrail } from './auditTrail.js';
+import type { AuditStore } from './auditTrail.js';
 
 export const RESUME_CONFIRMATION_PHRASE = 'CONFIRM_RESUME_BUILDSENTINEL';
 
@@ -21,9 +21,9 @@ export class KillSwitch {
 
   private readonly activeControllers = new Map<string, AbortController>();
   private readonly cancelledInvestigations = new Set<string>();
-  private readonly audit: AuditTrail;
+  private readonly audit: AuditStore;
 
-  public constructor(audit: AuditTrail) {
+  public constructor(audit: AuditStore) {
     this.audit = audit;
   }
 

@@ -13,6 +13,38 @@ import {
 
 export const GENESIS_HASH = 'GENESIS';
 
+export class AuditPersistenceError extends Error {
+  public constructor(message: string) {
+    super(message);
+    this.name = 'AuditPersistenceError';
+  }
+}
+
+export interface AppendAuditInput {
+  readonly eventType: AuditEventType;
+  readonly investigationId?: string | null;
+  readonly action: string;
+  readonly permissionDecision: PermissionDecision;
+  readonly outcome: AuditOutcome;
+  readonly details?: Record<string, unknown>;
+}
+
+/**
+ * Common append-only audit store interface implemented by both local file
+ * (`AuditTrail`) and persistent Supabase (`SupabaseAuditTrail`) backends.
+ * Intentionally exposes no edit, overwrite, or delete operations.
+ */
+export interface AuditStore {
+  readonly backend: 'file' | 'supabase';
+  init(): Promise<void>;
+  append(input: AppendAuditInput): AuditRecord;
+  flush(): Promise<void>;
+  readAll(): readonly AuditRecord[];
+  readAllAsync(): Promise<readonly AuditRecord[]>;
+  verify(): AuditVerificationResult;
+  verifyAsync(): Promise<AuditVerificationResult>;
+}
+
 const SENSITIVE_KEY_PATTERN =
   /token|secret|password|passwd|apikey|api_key|authorization|cookie|credential|private[_-]?key|session/i;
 
@@ -25,16 +57,7 @@ const SECRET_VALUE_PATTERNS: readonly RegExp[] = [
   /\bAKIA[0-9A-Z]{16}\b/g,
 ];
 
-export interface AppendAuditInput {
-  readonly eventType: AuditEventType;
-  readonly investigationId?: string | null;
-  readonly action: string;
-  readonly permissionDecision: PermissionDecision;
-  readonly outcome: AuditOutcome;
-  readonly details?: Record<string, unknown>;
-}
-
-function redactString(value: string): string {
+export function redactString(value: string): string {
   let sanitized = value;
   for (const pattern of SECRET_VALUE_PATTERNS) {
     sanitized = sanitized.replace(pattern, '[REDACTED]');
@@ -68,7 +91,7 @@ function sanitizeValue(value: unknown, depth = 0): unknown {
   return String(value);
 }
 
-function sanitizeDetails(details?: Record<string, unknown>): Record<string, unknown> {
+export function sanitizeDetails(details?: Record<string, unknown>): Record<string, unknown> {
   if (!details) {
     return {};
   }
@@ -93,11 +116,68 @@ export function computeRecordHash(record: Omit<AuditRecord, 'hash'>): string {
   return crypto.createHash('sha256').update(canonicalPayloadForHash(record), 'utf8').digest('hex');
 }
 
+export function verifyAuditRecords(rawRecords: readonly unknown[]): AuditVerificationResult {
+  const errors: AuditVerificationError[] = [];
+  let expectedSeq = 1;
+  let expectedPrevHash = GENESIS_HASH;
+  let lastValidHash: string | null = null;
+
+  for (let i = 0; i < rawRecords.length; i += 1) {
+    const lineNumber = i + 1;
+    const parsed = AuditRecordSchema.safeParse(rawRecords[i]);
+    if (!parsed.success) {
+      errors.push({
+        line: lineNumber,
+        reason: `Schema validation failed: ${parsed.error.issues[0]?.message ?? 'invalid record'}`,
+      });
+      expectedSeq += 1;
+      continue;
+    }
+
+    const record = parsed.data;
+
+    if (record.seq !== expectedSeq) {
+      errors.push({
+        line: lineNumber,
+        reason: `Sequence mismatch: expected ${expectedSeq}, found ${record.seq} (possible missing or reordered record).`,
+      });
+    }
+
+    if (record.prevHash !== expectedPrevHash) {
+      errors.push({
+        line: lineNumber,
+        reason: `Hash chain broken: expected prevHash ${expectedPrevHash}, found ${record.prevHash}.`,
+      });
+    }
+
+    const { hash, ...withoutHash } = record;
+    const recomputed = computeRecordHash(withoutHash);
+    if (recomputed !== hash) {
+      errors.push({
+        line: lineNumber,
+        reason: 'Record hash mismatch (content tampering detected).',
+      });
+    }
+
+    expectedSeq = record.seq + 1;
+    expectedPrevHash = record.hash;
+    lastValidHash = record.hash;
+  }
+
+  return {
+    valid: errors.length === 0,
+    recordCount: rawRecords.length,
+    lastHash: lastValidHash,
+    errors,
+  };
+}
+
 /**
- * Append-only JSONL audit trail with SHA-256 hash chaining.
- * Intentionally exposes no edit, overwrite, or delete operations.
+ * Local append-only JSONL audit trail with SHA-256 hash chaining.
+ * Used for local development and tests. Intentionally exposes no edit or delete operations.
  */
-export class AuditTrail {
+export class AuditTrail implements AuditStore {
+  public readonly backend = 'file' as const;
   public readonly filePath: string;
   private lastSeq = 0;
   private lastHash: string = GENESIS_HASH;
@@ -109,6 +189,14 @@ export class AuditTrail {
     this.filePath = path.resolve(filePath);
     fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
     this.hydrateTailState();
+  }
+
+  public async init(): Promise<void> {
+    this.hydrateTailState();
+  }
+
+  public async flush(): Promise<void> {
+    // Synchronous appendFileSync writes are already durable on return.
   }
 
   private hydrateTailState(): void {
@@ -176,6 +264,10 @@ export class AuditTrail {
     const raw = fs.readFileSync(this.filePath, 'utf8');
     const lines = raw.split(/\r?\n/).filter((line) => line.trim().length > 0);
     return lines.map((line) => AuditRecordSchema.parse(JSON.parse(line)));
+  }
+
+  public async readAllAsync(): Promise<readonly AuditRecord[]> {
+    return this.readAll();
   }
 
   public verify(): AuditVerificationResult {
@@ -250,5 +342,9 @@ export class AuditTrail {
       lastHash: lastValidHash,
       errors,
     };
+  }
+
+  public async verifyAsync(): Promise<AuditVerificationResult> {
+    return this.verify();
   }
 }

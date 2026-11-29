@@ -2,7 +2,7 @@ import {
   InvestigationIdentitySchema,
   type InvestigationIdentity,
 } from '../../shared/security.js';
-import type { AuditTrail } from './auditTrail.js';
+import type { AuditStore } from './auditTrail.js';
 
 export type InvestigationLockStatus = 'in_progress' | 'completed';
 
@@ -37,9 +37,9 @@ export function buildInvestigationKey(rawIdentity: InvestigationIdentity): strin
 export class InvestigationDeduplicator<T = unknown> {
   private readonly active = new Map<string, ActiveEntry<T>>();
   private readonly completed = new Map<string, CompletedEntry<T>>();
-  private readonly audit: AuditTrail;
+  private readonly audit: AuditStore;
 
-  public constructor(audit: AuditTrail) {
+  public constructor(audit: AuditStore) {
     this.audit = audit;
   }
 

@@ -7,7 +7,7 @@ import { InvestigationLifecycle } from './engine/lifecycle.js';
 import type { GhCliConnectionStatus } from './github/auth.js';
 import type { GitHubCollectorOptions } from './github/collector.js';
 import { createApiRouter } from './routes/api.js';
-import { createSecurityCore, type SecurityCore } from './security/index.js';
+import { createSecurityCoreFromConfig, type SecurityCore } from './security/index.js';
 
 export const APP_VERSION = '0.1.0';
 
@@ -29,7 +29,7 @@ export function createApp(
       ? { securityCore: securityOrOptions }
       : (securityOrOptions ?? {});
 
-  const security = opts.securityCore ?? createSecurityCore(config.tracesDir);
+  const security = opts.securityCore ?? createSecurityCoreFromConfig(config);
   const lifecycle = new InvestigationLifecycle(security, opts.collectorOptions);
 
   app.disable('x-powered-by');
@@ -56,7 +56,8 @@ export function createApp(
         humanApprovalRequired: true,
         writeOperationsEnabled: config.writeOperationsEnabled,
         killSwitchEngaged: security.killSwitch.isGlobalEngaged(),
-        traceDirectoryConfigured: fs.existsSync(config.tracesDir),
+        traceDirectoryConfigured:
+          config.auditStore === 'supabase' ? true : fs.existsSync(config.tracesDir),
       },
     });
     res.json(payload);

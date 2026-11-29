@@ -3,7 +3,7 @@ import {
   type PermissionCheckResult,
   type ToolDefinition,
 } from '../../shared/security.js';
-import type { AuditTrail } from './auditTrail.js';
+import type { AuditStore } from './auditTrail.js';
 import type { KillSwitch } from './killSwitch.js';
 
 export type AuthorizationOrigin = 'system_orchestrator' | 'human_operator' | 'untrusted_content';
@@ -85,11 +85,11 @@ export const DEFAULT_TOOL_DEFINITIONS: readonly ToolDefinition[] = [
  */
 export class ToolPermissionRegistry {
   private readonly tools = new Map<string, ToolDefinition>();
-  private readonly audit: AuditTrail;
+  private readonly audit: AuditStore;
   private readonly killSwitch: KillSwitch;
 
   public constructor(
-    audit: AuditTrail,
+    audit: AuditStore,
     killSwitch: KillSwitch,
     initialTools: readonly ToolDefinition[] = DEFAULT_TOOL_DEFINITIONS,
   ) {

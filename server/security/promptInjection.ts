@@ -6,7 +6,7 @@ import {
   type InjectionSeverity,
   type UntrustedSourceType,
 } from '../../shared/security.js';
-import type { AuditTrail } from './auditTrail.js';
+import type { AuditStore } from './auditTrail.js';
 
 export const INJECTION_LIMITATIONS_NOTE =
   'Pattern-based detection is defense-in-depth and cannot catch every novel or semantic prompt injection. Hard security is enforced separately by the Tool Permission Registry, Human Approval Gate, and Kill Switch.';
@@ -90,9 +90,9 @@ export interface ScanUntrustedInput {
  * and stays strictly decoupled from tool authorization and execution.
  */
 export class PromptInjectionDetector {
-  private readonly audit: AuditTrail | undefined;
+  private readonly audit: AuditStore | undefined;
 
-  public constructor(audit?: AuditTrail) {
+  public constructor(audit?: AuditStore) {
     this.audit = audit;
   }
 

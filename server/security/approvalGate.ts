@@ -5,7 +5,7 @@ import {
   type RemediationProposal,
 } from '../../shared/approval.js';
 import type { InvestigationReport } from '../../shared/investigation.js';
-import type { AuditTrail } from './auditTrail.js';
+import type { AuditStore } from './auditTrail.js';
 import { KillSwitchActiveError, type KillSwitch } from './killSwitch.js';
 import type { ToolPermissionRegistry } from './toolRegistry.js';
 
@@ -69,12 +69,12 @@ function buildDryRunPreview(
 export class ApprovalGate {
   private readonly proposals = new Map<string, RemediationProposal>();
   private readonly dedupeKeys = new Set<string>();
-  private readonly audit: AuditTrail;
+  private readonly audit: AuditStore;
   private readonly killSwitch: KillSwitch;
   private readonly toolRegistry: ToolPermissionRegistry;
 
   public constructor(
-    audit: AuditTrail,
+    audit: AuditStore,
     killSwitch: KillSwitch,
     toolRegistry: ToolPermissionRegistry,
   ) {

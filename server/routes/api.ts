@@ -11,6 +11,7 @@ import { GitHubCollectorError } from '../github/collector.js';
 import {
   ApprovalNotFoundError,
   ApprovalStateError,
+  AuditPersistenceError,
   KillSwitchActiveError,
   ToolAuthorizationError,
   type SecurityCore,
@@ -66,6 +67,13 @@ function sendValidationError(res: Response, error: z.ZodError): void {
 }
 
 function handleDomainError(res: Response, err: unknown): void {
+  if (err instanceof AuditPersistenceError) {
+    res.status(503).json({
+      error: 'audit_persistence_error',
+      message: err.message,
+    });
+    return;
+  }
   if (err instanceof KillSwitchActiveError) {
     res.status(423).json({ error: 'kill_switch_active', message: err.message });
     return;
@@ -240,7 +248,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   });
 
   // Cancel an investigation
-  router.post('/investigations/:id/cancel', (req: Request, res: Response) => {
+  router.post('/investigations/:id/cancel', async (req: Request, res: Response) => {
     const id = String(req.params['id'] ?? '');
     const parsed = CancelInvestigationSchema.safeParse(req.body ?? {});
     if (!parsed.success) {
@@ -253,6 +261,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
         parsed.data.reason,
         parsed.data.actor,
       );
+      await security.audit.flush();
       res.json({
         investigationId: id,
         cancelled: true,
@@ -271,34 +280,42 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   });
 
   // View append-only audit trace records + chain verification
-  router.get('/audit', (req: Request, res: Response) => {
+  router.get('/audit', async (req: Request, res: Response) => {
     const eventTypeRaw = req.query['eventType'];
     const investigationIdRaw = req.query['investigationId'];
 
-    let records = security.audit.readAll();
-    if (typeof eventTypeRaw === 'string' && eventTypeRaw.trim()) {
-      const parsedType = AuditEventTypeSchema.safeParse(eventTypeRaw.trim());
-      if (!parsedType.success) {
-        sendValidationError(res, parsedType.error);
-        return;
+    try {
+      let records = await security.audit.readAllAsync();
+      if (typeof eventTypeRaw === 'string' && eventTypeRaw.trim()) {
+        const parsedType = AuditEventTypeSchema.safeParse(eventTypeRaw.trim());
+        if (!parsedType.success) {
+          sendValidationError(res, parsedType.error);
+          return;
+        }
+        records = records.filter((r) => r.eventType === parsedType.data);
       }
-      records = records.filter((r) => r.eventType === parsedType.data);
-    }
-    if (typeof investigationIdRaw === 'string' && investigationIdRaw.trim()) {
-      records = records.filter((r) => r.investigationId === investigationIdRaw.trim());
-    }
+      if (typeof investigationIdRaw === 'string' && investigationIdRaw.trim()) {
+        records = records.filter((r) => r.investigationId === investigationIdRaw.trim());
+      }
 
-    res.json({
-      records: [...records].reverse(),
-      verification: security.audit.verify(),
-    });
+      const verification = await security.audit.verifyAsync();
+      res.json({
+        records: [...records].reverse(),
+        verification,
+      });
+    } catch (err) {
+      handleDomainError(res, err);
+    }
   });
 
   // Explicit audit chain verification endpoint
-  router.post('/audit/verify', (_req: Request, res: Response) => {
-    res.json({
-      verification: security.audit.verify(),
-    });
+  router.post('/audit/verify', async (_req: Request, res: Response) => {
+    try {
+      const verification = await security.audit.verifyAsync();
+      res.json({ verification });
+    } catch (err) {
+      handleDomainError(res, err);
+    }
   });
 
   // List pending/decided remediation proposals
@@ -323,7 +340,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   });
 
   // Approve remediation proposal (dry-run only; never executes GitHub writes)
-  router.post('/approvals/:id/approve', (req: Request, res: Response) => {
+  router.post('/approvals/:id/approve', async (req: Request, res: Response) => {
     const id = String(req.params['id'] ?? '');
     const parsed = ApproveProposalSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -332,6 +349,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     }
     try {
       const proposal = security.approvalGate.approve(id, parsed.data.actor, parsed.data.note);
+      await security.audit.flush();
       res.json({ proposal });
     } catch (err) {
       handleDomainError(res, err);
@@ -339,7 +357,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   });
 
   // Reject remediation proposal
-  router.post('/approvals/:id/reject', (req: Request, res: Response) => {
+  router.post('/approvals/:id/reject', async (req: Request, res: Response) => {
     const id = String(req.params['id'] ?? '');
     const parsed = RejectProposalSchema.safeParse(req.body);
     if (!parsed.success) {
@@ -348,6 +366,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     }
     try {
       const proposal = security.approvalGate.reject(id, parsed.data.actor, parsed.data.reason);
+      await security.audit.flush();
       res.json({ proposal });
     } catch (err) {
       handleDomainError(res, err);
@@ -355,7 +374,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   });
 
   // Activate global kill switch
-  router.post('/kill-switch/engage', (req: Request, res: Response) => {
+  router.post('/kill-switch/engage', async (req: Request, res: Response) => {
     const parsed = EngageKillSwitchSchema.safeParse(req.body);
     if (!parsed.success) {
       sendValidationError(res, parsed.error);
@@ -363,6 +382,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
     }
     try {
       const snapshot = security.killSwitch.engageGlobal(parsed.data.reason, parsed.data.actor);
+      await security.audit.flush();
       res.json({ killSwitch: snapshot });
     } catch (err) {
       handleDomainError(res, err);
@@ -370,7 +390,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
   });
 
   // Deliberately recover from global kill switch
-  router.post('/kill-switch/resume', (req: Request, res: Response) => {
+  router.post('/kill-switch/resume', async (req: Request, res: Response) => {
     const parsed = ResumeKillSwitchSchema.safeParse(req.body);
     if (!parsed.success) {
       sendValidationError(res, parsed.error);
@@ -381,6 +401,7 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
         parsed.data.confirmationPhrase,
         parsed.data.actor,
       );
+      await security.audit.flush();
       res.json({ killSwitch: snapshot });
     } catch (err) {
       handleDomainError(res, err);
@@ -389,27 +410,35 @@ export function createApiRouter(deps: ApiRouterDeps): Router {
 
   // Control Room aggregated live status
   router.get('/control-room', async (_req: Request, res: Response) => {
-    const githubConnection = await ghStatusProvider();
-    const monitoredRepositories = Array.from(
-      new Set(lifecycle.listInvestigations().map((i) => i.repoFullName)),
-    );
+    try {
+      const [githubConnection, auditVerification] = await Promise.all([
+        ghStatusProvider(),
+        security.audit.verifyAsync(),
+      ]);
+      const monitoredRepositories = Array.from(
+        new Set(lifecycle.listInvestigations().map((i) => i.repoFullName)),
+      );
 
-    const payload: ControlRoomStatus = {
-      githubConnection,
-      securityPosture: {
-        readOnlyDefault: true,
-        humanApprovalRequired: true,
-        writeOperationsEnabled: config.writeOperationsEnabled,
-        killSwitchEngaged: security.killSwitch.isGlobalEngaged(),
-        traceDirectoryConfigured: fs.existsSync(config.tracesDir),
-      },
-      killSwitch: security.killSwitch.getSnapshot(),
-      permissions: security.toolRegistry.listTools(),
-      auditVerification: security.audit.verify(),
-      monitoredRepositories,
-    };
+      const payload: ControlRoomStatus = {
+        githubConnection,
+        securityPosture: {
+          readOnlyDefault: true,
+          humanApprovalRequired: true,
+          writeOperationsEnabled: config.writeOperationsEnabled,
+          killSwitchEngaged: security.killSwitch.isGlobalEngaged(),
+          traceDirectoryConfigured:
+            config.auditStore === 'supabase' ? true : fs.existsSync(config.tracesDir),
+        },
+        killSwitch: security.killSwitch.getSnapshot(),
+        permissions: security.toolRegistry.listTools(),
+        auditVerification,
+        monitoredRepositories,
+      };
 
-    res.json(payload);
+      res.json(payload);
+    } catch (err) {
+      handleDomainError(res, err);
+    }
   });
 
   return router;
