@@ -1,0 +1,19 @@
+[project]
+name = "BuildSentinel"
+tagline = "Autonomous Build Intelligence"
+hackathon = "Agentware 2026"
+version = "0.1.0"
+phase = "phase-1-foundation"
+
+[runtime]
+language = "typescript"
+node_min = "24.0.0"
+llm_api_key_required = false
+
+[security]
+default_mode = "read-only"
+human_approval_required = true
+write_operations_enabled = false
+kill_switch_planned = true
+append_only_audit_traces = true
+traces_dir = "traces"

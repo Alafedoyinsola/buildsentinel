@@ -1,0 +1,1 @@
+# Runtime append-only audit traces (*.jsonl) are written here and excluded by .gitignore.
