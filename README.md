@@ -42,32 +42,77 @@ BuildSentinel provides an obsidian glassmorphism engineering command centre back
 
 ---
 
-## Installation & Startup (Windows PowerShell)
+## Getting Started
 
-**Prerequisites:** Node.js `>=24.0.0`, npm, and (for live GitHub runs) an authenticated `gh` CLI session (`gh auth login`). **No LLM API key is required.**
+**Prerequisites:** Node.js `>=24.0.0`, npm, and (for live GitHub runs) an authenticated `gh` CLI session (`gh auth login`). **No LLM API key is required.** Offline fixtures work with no credentials at all.
 
-```powershell
-# 1. Install dependencies
+```bash
+git clone https://github.com/Alafedoyinsola/buildsentinel.git
+cd buildsentinel
 npm install
 
-# 2. Optional local env configuration (defaults to 127.0.0.1:8787)
-Copy-Item .env.example .env
+# Optional: local env configuration (defaults to 127.0.0.1:8787)
+cp .env.example .env            # PowerShell: Copy-Item .env.example .env
 
-# 3. Verify security audit, types, tests, and production build
-npm audit
+# Verify types, tests and production build
 npm run typecheck
 npm test
 npm run build
 
-# 4. Start production server (serves API + built UI on http://127.0.0.1:8787)
+# Start the production server (serves API + built UI on http://127.0.0.1:8787)
 npm start
 ```
 
 For local development with hot reload (two terminals):
-```powershell
+
+```bash
 npm run dev:server   # API on http://127.0.0.1:8787
 npm run dev:client   # Vite UI on http://127.0.0.1:5173 (proxies /api)
 ```
+
+### Built-in investigation fixtures
+
+| Fixture | Scenario |
+|---|---|
+| `failed-ts-build` | TypeScript compile failure |
+| `failed-prompt-injection` | Failing build whose logs contain an injection attempt |
+| `successful-build` | Passing run (nothing to diagnose) |
+| `malformed-missing-logs` | Run with missing logs (`insufficientEvidence` path) |
+| `adversarial-approval-bypass` | Injection spread across workflow name, commit message and job logs |
+
+You can also paste a live GitHub Actions run URL into **Start Investigation**.
+
+---
+
+## Configuration
+
+All variables are optional for local use. See [`.env.example`](.env.example).
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `HOST` | `127.0.0.1` | Bind address (`0.0.0.0` on hosted platforms) |
+| `PORT` | `8787` | Server port |
+| `NODE_ENV` | `development` | `development`, `production` or `test` |
+| `TRACES_DIR` | `traces` | Directory for local `.jsonl` audit traces |
+| `AUDIT_STORE` | `file` (`supabase` on Render) | Audit backend. `file` is refused on Render because its filesystem is ephemeral |
+| `SUPABASE_URL` | none | Required when `AUDIT_STORE=supabase` (must be `https://`) |
+| `SUPABASE_SERVICE_ROLE_KEY` | none | Required when `AUDIT_STORE=supabase`. Server-side only |
+| `GITHUB_READONLY_TOKEN` | none | Fallback fine-grained PAT (Actions Read + Contents Read) for hosts without the `gh` CLI |
+
+The server fails closed: if `AUDIT_STORE=supabase` is set without both Supabase values, it refuses to start rather than silently writing to local files.
+
+### Supabase audit store
+
+Run [`supabase/audit_schema.sql`](supabase/audit_schema.sql) once in the Supabase SQL editor. It creates the `audit_records` table with a `BEFORE UPDATE OR DELETE` trigger that blocks changes for every role, including `service_role`, so the hash chain stays append-only.
+
+---
+
+## Deployment
+
+The repo is set up for a split deployment:
+
+- **API on Render** via the [`render.yaml`](render.yaml) Blueprint (`npm ci && npm run build:server`, health check `GET /api/health`). Set `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY` and optionally `GITHUB_READONLY_TOKEN` in the Render dashboard.
+- **UI on Vercel** via [`vercel.json`](vercel.json): builds the Vite client and rewrites `/api/*` to `https://buildsentinel-api.onrender.com`. Change that destination if your Render service has a different name.
 
 ---
 
@@ -80,7 +125,7 @@ npm run dev:client   # Vite UI on http://127.0.0.1:5173 (proxies /api)
 5. **2:30 – 3:00 | Kill Switch & Tamper-Evident Audit Chain:** Open **Control Room**, click **Engage Global Kill Switch** (confirming new investigations and approvals are immediately blocked), verify the SHA-256 **Audit Chain**, and deliberately resume with `CONFIRM_RESUME_BUILDSENTINEL`.
 
 ### Suggested Recording Sequence
-1. Terminal quick shot: `npm audit` (0 vulnerabilities) + `npm test` (21/21 passing).
+1. Terminal quick shot: `npm audit` + `npm test` (25/25 passing).
 2. Browser desktop view (`1440×900`): Command Center → Start Investigation modal → Incident Intelligence split view.
 3. Threat & Trust Monitor (showing quarantined adversarial spans).
 4. Approval Center (dry-run preview + approval toast).
@@ -93,7 +138,7 @@ npm run dev:client   # Vite UI on http://127.0.0.1:5173 (proxies /api)
 
 - `npm audit`: **0 vulnerabilities** (`zod` upgraded to `^4.6.7`).
 - `npm run typecheck`: **0 errors** across server, client, and tests (strict TypeScript).
-- `npm test`: **21/21 automated tests passing** across 5 suites (`foundation`, `security`, `phase3`, `phase4`, `e2e-security`).
+- `npm test`: **25 automated tests** across 6 suites (`foundation`, `security`, `phase3`, `phase4`, `e2e-security`, `supabase-audit`).
 - `npm run build`: Clean Vite client bundle (`dist/`) and compiled Node server (`dist-server/`).
 - **Trap Pack Status:** Official Agentware Trap Pack was not present in the local workspace or Downloads folder during verification; an additional clearly labeled synthetic adversarial fixture (`adversarial-approval-bypass`) was tested alongside the Trap Pack adapter (`loadTrapPackCase`).
 
@@ -103,21 +148,16 @@ npm run dev:client   # Vite UI on http://127.0.0.1:5173 (proxies /api)
 
 1. **Heuristic Prompt-Injection Detection:** Pattern detection is defense-in-depth and cannot catch every novel or semantic attack; hard enforcement relies on the Tool Permission Registry, Human Approval Gate, and Kill Switch.
 2. **Write Operations Disabled:** GitHub write execution is intentionally disabled by default (`writeOperationsEnabled: false`) in this release.
-3. **Local Single-Node State:** Active `AbortController`s, deduplication locks, and `.jsonl` audit chains are scoped to a single local Node.js process.
+3. **Single-Node State:** Active `AbortController`s and deduplication locks are scoped to a single Node.js process. Audit chains are local `.jsonl` files unless `AUDIT_STORE=supabase` is used.
 4. **Deterministic Engine Only:** Root-cause analysis uses `deterministic-rules-v1` (no LLM required; extensible via `OptionalHypothesisEnricher`).
 
 ---
 
-## Final Submission Checklist
+## Project Documents
 
-- [x] `npm audit` reports 0 vulnerabilities
-- [x] `npm run typecheck`, `npm test`, and `npm run build` pass cleanly
-- [x] Production server (`npm start`) serves both API and UI on `127.0.0.1:8787`
-- [x] Zero secrets in `dist/`, logs, or Git working tree (`.env` and `traces/*.jsonl` gitignored)
-- [x] Clear separation of Live GitHub vs. Offline Fixture data and Verified Evidence vs. Hypotheses
-- [x] Documentation complete (`README.md`, `AGENT.md`, `SAFETY.md`, `.agentware.toml`, `LICENSE`)
-- [ ] Optional: Place official Agentware Trap Pack in workspace and execute via `loadTrapPackCase` if provided by organizers
-- [ ] Optional: Commit, push to GitHub, and record 3-minute demo video
+- [`AGENT.md`](AGENT.md): agent capabilities and operating rules
+- [`SAFETY.md`](SAFETY.md): security model and threat boundaries
+- [`.agentware.toml`](.agentware.toml): Agentware hackathon manifest
 
 ## License
 
